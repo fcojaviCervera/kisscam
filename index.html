@@ -23,6 +23,11 @@
     #shot{left:auto;right:calc(16px + env(safe-area-inset-right));bottom:auto;top:50%;transform:translateY(-50%)}
     #bar{bottom:calc(14px + env(safe-area-inset-bottom));right:calc(100px + env(safe-area-inset-right))}
   }
+  #bCam{user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;touch-action:manipulation}
+  #cams{position:fixed;inset:0;display:none;align-items:center;justify-content:center;background:#000a;padding:16px}
+  #cams div{display:flex;flex-direction:column;gap:10px;max-height:100%;overflow:auto;width:min(100%,360px)}
+  #cams button{flex:none}
+  #cams button.on{background:#ff2d55;color:#fff}
   #safe{position:fixed;top:0;height:env(safe-area-inset-top);width:0}
   button{font:600 15px system-ui,sans-serif;padding:10px 14px;border:0;border-radius:999px;background:#fffd;color:#900028;cursor:pointer}
   body.idle #bar{opacity:0;pointer-events:none}
@@ -46,6 +51,7 @@
   <img id="photo" alt="Foto de la Kiss Cam">
   <div><button id="save">Guardar foto</button><button id="back">Volver</button></div>
 </div>
+<div id="cams"><div></div></div>
 <div id="safe"></div>
 <div id="start">
   <h1>KISS CAM ❤</h1>
@@ -205,6 +211,42 @@ const touch=matchMedia('(pointer:coarse)').matches;
 const label=t=>touch?t.replace(/ \(.*\)$/,''):t;
 for(const b of document.querySelectorAll('#bar button'))b.textContent=label(b.textContent);
 
+// Pulsación corta: siguiente cámara. Pulsación larga (o clic derecho): lista de cámaras.
+let holdT,held=false;
+async function showCams(){
+  held=true;clearTimeout(holdT);
+  devices=(await navigator.mediaDevices.enumerateDevices()).filter(d=>d.kind==='videoinput');
+  const current=stream.getVideoTracks()[0].getSettings().deviceId,list=$('cams').firstElementChild;
+  list.replaceChildren(...devices.map((d,i)=>{
+    const b=document.createElement('button');
+    b.textContent=d.label||'Cámara '+(i+1);
+    if(d.deviceId===current){b.className='on';cam=i}
+    b.onclick=()=>chooseCam(i);
+    return b;
+  }));
+  $('cams').style.display='flex';
+}
+async function chooseCam(i){
+  $('cams').style.display='none';
+  const previous=stream.getVideoTracks()[0].getSettings().deviceId;
+  try{
+    // Algunos móviles no abren una segunda cámara sin cerrar antes la actual.
+    stream.getTracks().forEach(t=>t.stop());
+    await openCam(devices[i].deviceId);cam=i;
+  }catch(e){
+    await openCam(previous);
+    alert('No se pudo abrir esa cámara ('+e.name+').');
+  }
+  autoMirror();target=null;
+}
+const bCam=$('bCam');
+bCam.onpointerdown=()=>{held=false;holdT=setTimeout(showCams,500)};
+bCam.onpointerup=bCam.onpointerleave=bCam.onpointercancel=()=>clearTimeout(holdT);
+bCam.oncontextmenu=e=>{e.preventDefault();if(!held)showCams()};
+bCam.onclick=()=>{if(!held)actions.cam();held=false};
+// Se cierra tocando fuera de la lista (no con el mismo gesto que la abre).
+$('cams').onpointerdown=e=>{if(e.target===$('cams'))$('cams').style.display='none'};
+
 let file;
 $('shot').onclick=()=>canvas.toBlob(blob=>{
   file=new File([blob],'kisscam-'+Date.now()+'.jpg',{type:'image/jpeg'});
@@ -220,7 +262,7 @@ $('save').onclick=async()=>{
   }
   const a=document.createElement('a');a.href=$('photo').src;a.download=file.name;a.click();
 };
-$('bShow').onclick=actions.pause;$('bCam').onclick=actions.cam;$('bMirror').onclick=actions.mirror;$('bFull').onclick=actions.full;
+$('bShow').onclick=actions.pause;$('bMirror').onclick=actions.mirror;$('bFull').onclick=actions.full;
 addEventListener('keydown',e=>{
   const a={' ':'pause',c:'cam',m:'mirror',f:'full'}[e.key.toLowerCase()];
   if(a){e.preventDefault();document.activeElement.blur();actions[a]()}

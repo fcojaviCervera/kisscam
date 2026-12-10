@@ -69,10 +69,12 @@ let stream,devices=[],cam=0,mirror=true,paused=false,detector=null,target=null,l
 let box={x:0,y:0,s:0};
 const hearts=[];
 
+let session=0; // cambia al apagar, para descartar aperturas pendientes
 async function openCam(id){
+  const mine=session;
   const next=await navigator.mediaDevices.getUserMedia({audio:false,video:{
     width:{ideal:1920},height:{ideal:1080},...(id?{deviceId:{exact:id}}:{facingMode:'user'})}});
-  stream?.getTracks().forEach(t=>t.stop());
+  if(mine!==session){next.getTracks().forEach(t=>t.stop());return}
   stream=next;video.srcObject=next;await video.play();
 }
 
@@ -196,7 +198,7 @@ requestAnimationFrame(frame);
 
 const actions={
   pause:()=>{paused=!paused;$('bShow').textContent=label(paused?'Mostrar (espacio)':'Pausa (espacio)')},
-  cam:async()=>{if(devices.length<2)return;cam=(cam+1)%devices.length;await openCam(devices[cam].deviceId);autoMirror();target=null},
+  cam:()=>{if(devices.length>1)chooseCam((cam+1)%devices.length)},
   mirror:()=>{mirror=!mirror;target=null},
   full:()=>{
     const d=document,el=d.documentElement;
@@ -229,18 +231,29 @@ async function showCams(){
   }));
   $('cams').style.display='flex';
 }
+// Android no suele poder tener dos cámaras abiertas a la vez: primero se cierra la actual,
+// y solo se permite un cambio en curso (varios toques seguidos se pisaban entre sí).
+let switching=false;
 async function chooseCam(i){
   $('cams').style.display='none';
+  if(switching||!stream)return;
+  switching=true;
   const previous=stream.getVideoTracks()[0].getSettings().deviceId;
+  stream.getTracks().forEach(t=>t.stop());
+  video.srcObject=null;
+  const mine=session;
+  cam=i; // aunque falle, el siguiente toque pasa a la siguiente cámara
   try{
-    // Algunos móviles no abren una segunda cámara sin cerrar antes la actual.
-    stream.getTracks().forEach(t=>t.stop());
-    await openCam(devices[i].deviceId);cam=i;
+    await new Promise(r=>setTimeout(r,200)); // margen para que el móvil libere la cámara
+    if(mine===session)await openCam(devices[i].deviceId);
   }catch(e){
-    await openCam(previous);
-    alert('No se pudo abrir esa cámara ('+e.name+').');
+    if(stream){ // null si mientras tanto se apagó la cámara
+      try{await openCam(previous)}catch{switching=false;turnOff()}
+      alert('No se pudo abrir esa cámara ('+e.name+').');
+    }
   }
-  autoMirror();target=null;
+  if(stream){autoMirror();target=null}
+  switching=false;
 }
 const bCam=$('bCam');
 bCam.onpointerdown=()=>{held=false;holdT=setTimeout(showCams,500)};
@@ -251,7 +264,8 @@ bCam.onclick=()=>{if(!held)actions.cam();held=false};
 $('cams').onpointerdown=e=>{if(e.target===$('cams'))$('cams').style.display='none'};
 
 function turnOff(){
-  stream.getTracks().forEach(t=>t.stop());
+  session++;
+  stream?.getTracks().forEach(t=>t.stop());
   stream=null;video.srcObject=null;
   target=null;box.s=0;hearts.length=0;
   if(paused)actions.pause();

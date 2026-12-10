@@ -4,10 +4,26 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>Kiss Cam</title>
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Kiss Cam">
+<meta name="theme-color" content="#1a0008">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="manifest" href="manifest.webmanifest">
 <style>
   html,body{margin:0;height:100%;overflow:hidden;background:#1a0008;font-family:Impact,"Arial Black",sans-serif;color:#fff}
   canvas{display:block;width:100vw;height:100vh;height:100dvh}
-  #bar{position:fixed;right:12px;bottom:12px;display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end;transition:opacity .4s}
+  #bar{position:fixed;right:calc(12px + env(safe-area-inset-right));bottom:calc(96px + env(safe-area-inset-bottom));left:calc(12px + env(safe-area-inset-left));display:flex;gap:8px;flex-wrap:wrap;justify-content:center;transition:opacity .4s}
+  #shot{position:fixed;left:50%;bottom:calc(14px + env(safe-area-inset-bottom));transform:translateX(-50%);width:70px;height:70px;padding:0;font-size:30px;background:#fff;border:5px solid #ff2d55;display:none}
+  #preview{position:fixed;inset:0;display:none;flex-direction:column;align-items:center;justify-content:center;gap:14px;background:#1a0008;padding:calc(14px + env(safe-area-inset-top)) 14px calc(14px + env(safe-area-inset-bottom))}
+  #preview img{max-width:100%;min-height:0;flex:0 1 auto;border-radius:12px}
+  #preview div{display:flex;gap:10px}
+  @media (orientation:landscape) and (pointer:coarse){
+    #shot{left:auto;right:calc(16px + env(safe-area-inset-right));bottom:auto;top:50%;transform:translateY(-50%)}
+    #bar{bottom:calc(14px + env(safe-area-inset-bottom));right:calc(100px + env(safe-area-inset-right))}
+  }
+  #safe{position:fixed;top:0;height:env(safe-area-inset-top);width:0}
   button{font:600 15px system-ui,sans-serif;padding:10px 14px;border:0;border-radius:999px;background:#fffd;color:#900028;cursor:pointer}
   body.idle #bar{opacity:0;pointer-events:none}
   body.idle{cursor:none}
@@ -25,6 +41,12 @@
   <button id="bMirror">Espejo (M)</button>
   <button id="bFull">Pantalla completa (F)</button>
 </div>
+<button id="shot" aria-label="Hacer foto">📷</button>
+<div id="preview">
+  <img id="photo" alt="Foto de la Kiss Cam">
+  <div><button id="save">Guardar foto</button><button id="back">Volver</button></div>
+</div>
+<div id="safe"></div>
 <div id="start">
   <h1>KISS CAM ❤</h1>
   <button id="go">Encender cámara</button>
@@ -45,6 +67,11 @@ async function openCam(id){
   stream=next;video.srcObject=next;await video.play();
 }
 
+function autoMirror(){
+  const tr=stream.getVideoTracks()[0];
+  mirror=!(tr.getSettings().facingMode==='environment'||/back|rear|trasera|environment/i.test(tr.label));
+}
+
 // La detección de caras es opcional: si no carga (sin internet), el corazón se queda centrado.
 async function loadDetector(){
   try{
@@ -63,6 +90,8 @@ $('go').onclick=async()=>{
     devices=(await navigator.mediaDevices.enumerateDevices()).filter(d=>d.kind==='videoinput');
     cam=Math.max(0,devices.findIndex(d=>d.deviceId===stream.getVideoTracks()[0].getSettings().deviceId));
     $('start').style.display='none';
+    $('shot').style.display='block';
+    autoMirror();
     loadDetector();
   }catch(e){
     $('msg').textContent='No se pudo abrir la cámara ('+e.name+'). Revisa los permisos del navegador.';
@@ -130,7 +159,7 @@ function frame(t){
     const c=pickCouple(faces);
     if(c){target=c;lastSeen=t}
   }
-  const rest={x:W/2,y:H*.54,s:Math.min(W*.8,H*.68)};
+  const rest={x:W/2,y:H*.54,s:Math.min(W*.8,H*.62)};
   const goal=(target&&t-lastSeen<1200)?target:rest;
   if(!box.s)box={...rest};
   for(const key of ['x','y','s'])box[key]+=(goal[key]-box[key])*.12;
@@ -151,16 +180,45 @@ function frame(t){
     if(h.y<-60)hearts.splice(i,1);
   }
   const size=Math.min(W*.15,H*.13);
-  title('KISS CAM',size*.8,size);
-  title('¡BESO, BESO!',H-size*.7,size*.6);
+  title('KISS CAM',$('safe').offsetHeight*dpr+size*.8,size);
+  title('¡BESO, BESO!',H>W?H-110*dpr:H-size*.55,size*.6);
 }
 requestAnimationFrame(frame);
 
 const actions={
-  pause:()=>{paused=!paused;$('bShow').textContent=paused?'Mostrar (espacio)':'Pausa (espacio)'},
-  cam:async()=>{if(devices.length<2)return;cam=(cam+1)%devices.length;await openCam(devices[cam].deviceId);target=null},
+  pause:()=>{paused=!paused;$('bShow').textContent=label(paused?'Mostrar (espacio)':'Pausa (espacio)')},
+  cam:async()=>{if(devices.length<2)return;cam=(cam+1)%devices.length;await openCam(devices[cam].deviceId);autoMirror();target=null},
   mirror:()=>{mirror=!mirror;target=null},
-  full:()=>document.fullscreenElement?document.exitFullscreen():document.documentElement.requestFullscreen?.()
+  full:()=>{
+    const d=document,el=d.documentElement;
+    if(d.fullscreenElement||d.webkitFullscreenElement)return (d.exitFullscreen||d.webkitExitFullscreen).call(d);
+    const req=el.requestFullscreen||el.webkitRequestFullscreen;
+    if(req)return req.call(el);
+    alert('En iPhone: pulsa Compartir → "Añadir a pantalla de inicio" y abre la Kiss Cam desde ese icono.');
+  }
+};
+// Si ya se abrió desde el icono de inicio, el botón sobra.
+if(navigator.standalone||matchMedia('(display-mode: standalone),(display-mode: fullscreen)').matches)$('bFull').style.display='none';
+
+// En pantallas táctiles no hay teclado: se quitan las pistas de teclas.
+const touch=matchMedia('(pointer:coarse)').matches;
+const label=t=>touch?t.replace(/ \(.*\)$/,''):t;
+for(const b of document.querySelectorAll('#bar button'))b.textContent=label(b.textContent);
+
+let file;
+$('shot').onclick=()=>canvas.toBlob(blob=>{
+  file=new File([blob],'kisscam-'+Date.now()+'.jpg',{type:'image/jpeg'});
+  URL.revokeObjectURL($('photo').src);
+  $('photo').src=URL.createObjectURL(file);
+  $('preview').style.display='flex';
+},'image/jpeg',.92);
+$('back').onclick=()=>$('preview').style.display='none';
+$('save').onclick=async()=>{
+  // En móvil se usa el menú de compartir (en iPhone permite "Guardar imagen"); si no, se descarga.
+  if(matchMedia('(pointer:coarse)').matches&&navigator.canShare?.({files:[file]})){
+    try{await navigator.share({files:[file]});return}catch(e){if(e.name==='AbortError')return}
+  }
+  const a=document.createElement('a');a.href=$('photo').src;a.download=file.name;a.click();
 };
 $('bShow').onclick=actions.pause;$('bCam').onclick=actions.cam;$('bMirror').onclick=actions.mirror;$('bFull').onclick=actions.full;
 addEventListener('keydown',e=>{

@@ -45,6 +45,7 @@
   <button id="bCam">Cambiar cámara (C)</button>
   <button id="bMirror">Espejo (M)</button>
   <button id="bFull">Pantalla completa (F)</button>
+  <button id="bOff">Apagar cámara (Esc)</button>
 </div>
 <button id="shot" aria-label="Hacer foto">📷</button>
 <div id="preview">
@@ -98,7 +99,7 @@ $('go').onclick=async()=>{
     $('start').style.display='none';
     $('shot').style.display='block';
     autoMirror();
-    loadDetector();
+    if(!detector)loadDetector();
   }catch(e){
     $('msg').textContent='No se pudo abrir la cámara ('+e.name+'). Revisa los permisos del navegador.';
   }
@@ -247,6 +248,17 @@ bCam.onclick=()=>{if(!held)actions.cam();held=false};
 // Se cierra tocando fuera de la lista (no con el mismo gesto que la abre).
 $('cams').onpointerdown=e=>{if(e.target===$('cams'))$('cams').style.display='none'};
 
+function turnOff(){
+  stream.getTracks().forEach(t=>t.stop());
+  stream=null;video.srcObject=null;
+  target=null;box.s=0;hearts.length=0;
+  if(paused)actions.pause();
+  $('shot').style.display=$('cams').style.display=$('preview').style.display='none';
+  $('msg').textContent='';
+  $('start').style.display='flex';
+}
+$('bOff').onclick=turnOff;
+
 let file;
 $('shot').onclick=()=>canvas.toBlob(blob=>{
   file=new File([blob],'kisscam-'+Date.now()+'.jpg',{type:'image/jpeg'});
@@ -264,6 +276,8 @@ $('save').onclick=async()=>{
 };
 $('bShow').onclick=actions.pause;$('bMirror').onclick=actions.mirror;$('bFull').onclick=actions.full;
 addEventListener('keydown',e=>{
+  if(!stream)return;
+  if(e.key==='Escape'&&!document.fullscreenElement)return turnOff();
   const a={' ':'pause',c:'cam',m:'mirror',f:'full'}[e.key.toLowerCase()];
   if(a){e.preventDefault();document.activeElement.blur();actions[a]()}
 });

@@ -1,0 +1,174 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Kiss Cam</title>
+<style>
+  html,body{margin:0;height:100%;overflow:hidden;background:#1a0008;font-family:Impact,"Arial Black",sans-serif;color:#fff}
+  canvas{display:block;width:100vw;height:100vh;height:100dvh}
+  #bar{position:fixed;right:12px;bottom:12px;display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end;transition:opacity .4s}
+  button{font:600 15px system-ui,sans-serif;padding:10px 14px;border:0;border-radius:999px;background:#fffd;color:#900028;cursor:pointer}
+  body.idle #bar{opacity:0;pointer-events:none}
+  body.idle{cursor:none}
+  #start{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:20px;background:#1a0008;text-align:center;padding:20px}
+  #start h1{font-size:clamp(48px,12vw,140px);margin:0;color:#ff2d55}
+  #start button{font-size:22px;padding:16px 32px}
+  #msg{font:16px system-ui,sans-serif;max-width:32em}
+</style>
+</head>
+<body class="idle">
+<canvas id="c"></canvas>
+<div id="bar">
+  <button id="bShow">Pausa (espacio)</button>
+  <button id="bCam">Cambiar cámara (C)</button>
+  <button id="bMirror">Espejo (M)</button>
+  <button id="bFull">Pantalla completa (F)</button>
+</div>
+<div id="start">
+  <h1>KISS CAM ❤</h1>
+  <button id="go">Encender cámara</button>
+  <div id="msg"></div>
+</div>
+<script>
+const $=id=>document.getElementById(id);
+const canvas=$('c'),ctx=canvas.getContext('2d'),video=document.createElement('video');
+video.muted=true;video.playsInline=true;
+let stream,devices=[],cam=0,mirror=true,paused=false,detector=null,target=null,lastSeen=0,lastDetect=0,idleT;
+let box={x:0,y:0,s:0};
+const hearts=[];
+
+async function openCam(id){
+  const next=await navigator.mediaDevices.getUserMedia({audio:false,video:{
+    width:{ideal:1920},height:{ideal:1080},...(id?{deviceId:{exact:id}}:{facingMode:'user'})}});
+  stream?.getTracks().forEach(t=>t.stop());
+  stream=next;video.srcObject=next;await video.play();
+}
+
+// La detección de caras es opcional: si no carga (sin internet), el corazón se queda centrado.
+async function loadDetector(){
+  try{
+    const base='https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14';
+    const v=await import(base+'/vision_bundle.mjs');
+    const files=await v.FilesetResolver.forVisionTasks(base+'/wasm');
+    detector=await v.FaceDetector.createFromOptions(files,{
+      baseOptions:{modelAssetPath:'https://storage.googleapis.com/mediapipe-models/face_detector/blaze_face_short_range/float16/1/blaze_face_short_range.tflite'},
+      runningMode:'VIDEO'});
+  }catch(e){console.warn('Sin detección de caras',e)}
+}
+
+$('go').onclick=async()=>{
+  try{
+    await openCam();
+    devices=(await navigator.mediaDevices.enumerateDevices()).filter(d=>d.kind==='videoinput');
+    cam=Math.max(0,devices.findIndex(d=>d.deviceId===stream.getVideoTracks()[0].getSettings().deviceId));
+    $('start').style.display='none';
+    loadDetector();
+  }catch(e){
+    $('msg').textContent='No se pudo abrir la cámara ('+e.name+'). Revisa los permisos del navegador.';
+  }
+};
+
+// Elige las dos caras más juntas (en relación a su tamaño) y devuelve el encuadre.
+function pickCouple(faces){
+  let best=null,score=Infinity;
+  for(let i=0;i<faces.length;i++)for(let j=i+1;j<faces.length;j++){
+    const a=faces[i],b=faces[j];
+    const d=Math.hypot(a.x-b.x,a.y-b.y)/((a.w+b.w)/2);
+    if(d<score){score=d;best=[a,b]}
+  }
+  if(!best||score>3.5)return null;
+  const x0=Math.min(...best.map(f=>f.x-f.w/2)),x1=Math.max(...best.map(f=>f.x+f.w/2));
+  const y0=Math.min(...best.map(f=>f.y-f.h/2)),y1=Math.max(...best.map(f=>f.y+f.h/2));
+  return {x:(x0+x1)/2,y:(y0+y1)/2,s:Math.max((x1-x0)*1.6,(y1-y0)*2.1)};
+}
+
+function heartPath(x,y,s){
+  const p=(a,b)=>[x+a*s,y+b*s];
+  ctx.moveTo(...p(0,-.24));
+  ctx.bezierCurveTo(...p(.14,-.54),...p(.56,-.46),...p(.52,-.12));
+  ctx.bezierCurveTo(...p(.50,.14),...p(.18,.30),...p(0,.50));
+  ctx.bezierCurveTo(...p(-.18,.30),...p(-.50,.14),...p(-.52,-.12));
+  ctx.bezierCurveTo(...p(-.56,-.46),...p(-.14,-.54),...p(0,-.24));
+  ctx.closePath();
+}
+
+function title(text,y,size){
+  ctx.font=`${size}px Impact,"Arial Black",sans-serif`;
+  ctx.textAlign='center';ctx.textBaseline='middle';
+  ctx.lineJoin='round';ctx.lineWidth=size*.16;ctx.strokeStyle='#d6003c';
+  ctx.strokeText(text,canvas.width/2,y);
+  ctx.fillStyle='#fff';ctx.fillText(text,canvas.width/2,y);
+}
+
+function frame(t){
+  requestAnimationFrame(frame);
+  const dpr=Math.min(devicePixelRatio||1,2);
+  const W=Math.round(canvas.clientWidth*dpr),H=Math.round(canvas.clientHeight*dpr);
+  if(canvas.width!==W||canvas.height!==H){canvas.width=W;canvas.height=H;box.s=0}
+  ctx.clearRect(0,0,W,H);
+  const vw=video.videoWidth,vh=video.videoHeight;
+  if(!vw)return;
+  const k=Math.max(W/vw,H/vh),ox=(W-vw*k)/2,oy=(H-vh*k)/2;
+  ctx.save();
+  if(mirror){ctx.translate(W,0);ctx.scale(-1,1)}
+  ctx.drawImage(video,ox,oy,vw*k,vh*k);
+  ctx.restore();
+
+  if(paused){
+    ctx.fillStyle='#1a0008ee';ctx.fillRect(0,0,W,H);
+    title('KISS CAM ❤',H/2,Math.min(W*.14,H*.22));
+    return;
+  }
+
+  if(detector&&t-lastDetect>80){
+    lastDetect=t;
+    const faces=detector.detectForVideo(video,t).detections.map(d=>{
+      const b=d.boundingBox,cx=ox+(b.originX+b.width/2)*k;
+      return {x:mirror?W-cx:cx,y:oy+(b.originY+b.height/2)*k,w:b.width*k,h:b.height*k};
+    });
+    const c=pickCouple(faces);
+    if(c){target=c;lastSeen=t}
+  }
+  const rest={x:W/2,y:H*.54,s:Math.min(W*.8,H*.68)};
+  const goal=(target&&t-lastSeen<1200)?target:rest;
+  if(!box.s)box={...rest};
+  for(const key of ['x','y','s'])box[key]+=(goal[key]-box[key])*.12;
+  const s=box.s*(1+Math.sin(t/220)*.015);
+
+  ctx.beginPath();ctx.rect(0,0,W,H);heartPath(box.x,box.y,s);
+  ctx.fillStyle='#b0003299';ctx.fill('evenodd');
+  ctx.beginPath();heartPath(box.x,box.y,s);
+  ctx.lineWidth=Math.max(8,s*.035);ctx.strokeStyle='#ff2d55';ctx.stroke();
+  ctx.lineWidth=Math.max(3,s*.01);ctx.strokeStyle='#fff';ctx.stroke();
+
+  if(hearts.length<18&&Math.random()<.08)
+    hearts.push({x:Math.random()*W,y:H+60,v:(1+Math.random()*2)*dpr,s:(18+Math.random()*36)*dpr});
+  for(let i=hearts.length-1;i>=0;i--){
+    const h=hearts[i];h.y-=h.v;
+    ctx.beginPath();heartPath(h.x+Math.sin(h.y/60)*20,h.y,h.s);
+    ctx.fillStyle='#ff2d55cc';ctx.fill();
+    if(h.y<-60)hearts.splice(i,1);
+  }
+  const size=Math.min(W*.15,H*.13);
+  title('KISS CAM',size*.8,size);
+  title('¡BESO, BESO!',H-size*.7,size*.6);
+}
+requestAnimationFrame(frame);
+
+const actions={
+  pause:()=>{paused=!paused;$('bShow').textContent=paused?'Mostrar (espacio)':'Pausa (espacio)'},
+  cam:async()=>{if(devices.length<2)return;cam=(cam+1)%devices.length;await openCam(devices[cam].deviceId);target=null},
+  mirror:()=>{mirror=!mirror;target=null},
+  full:()=>document.fullscreenElement?document.exitFullscreen():document.documentElement.requestFullscreen?.()
+};
+$('bShow').onclick=actions.pause;$('bCam').onclick=actions.cam;$('bMirror').onclick=actions.mirror;$('bFull').onclick=actions.full;
+addEventListener('keydown',e=>{
+  const a={' ':'pause',c:'cam',m:'mirror',f:'full'}[e.key.toLowerCase()];
+  if(a){e.preventDefault();document.activeElement.blur();actions[a]()}
+});
+function wake(){document.body.classList.remove('idle');clearTimeout(idleT);idleT=setTimeout(()=>document.body.classList.add('idle'),3000)}
+addEventListener('pointermove',wake);addEventListener('pointerdown',wake);
+</script>
+</body>
+</html>
